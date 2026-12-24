@@ -95,6 +95,17 @@ jobs:
               out.write('# https://github.com/privacy-protection-tools/anti-AD\npayload:\n')
               for d in result:
                   out.write(f"  - '+.{d}'\n")
+      - name: Compile Mihomo domain MRS
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --max-time 90 -o mihomo.gz \
+            https://github.com/MetaCubeX/mihomo/releases/download/v1.19.16/mihomo-linux-amd64-v1.19.16.gz
+          echo 'd06f37a21df275bc36002b98ad35835caf9ac1b1c4cb3fad750fd2b3f94617fe  mihomo.gz' | sha256sum -c -
+          gzip -d mihomo.gz
+          chmod +x mihomo
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/mihomo" convert-ruleset domain yaml merged.yaml merged.mrs
+          test -s merged.mrs
       - name: Publish only changed rules
         run: |
           git config user.name 'github-actions[bot]'
@@ -106,7 +117,8 @@ jobs:
             git switch --orphan openclash
           fi
           mv merged.yaml adblockmihomo.yaml
-          git add -- adblockmihomo.yaml
+          mv merged.mrs adblockmihomo.mrs
+          git add -- adblockmihomo.yaml adblockmihomo.mrs
           git diff --cached --quiet && exit 0
           git commit -m 'Refresh merged OpenClash domains'
           git push origin HEAD:refs/heads/openclash
