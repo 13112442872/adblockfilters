@@ -25,14 +25,26 @@ jobs:
         run: |
           test "$BRANCH" != openclash
           gh api -X POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch="$BRANCH"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
-      - name: Fetch public rule sets
-        run: |
-          mkdir inputs
-          curl -fsSL --retry 3 --max-time 90 https://raw.githubusercontent.com/217heidai/adblockfilters/dist/adblockmihomo.yaml -o inputs/base
-          curl -fsSL --retry 3 --max-time 90 https://anti-ad.net/clash.yaml -o inputs/anti
+      - name: Fetch 217heidai
+        uses: actions/checkout@v7
+        with:
+          repository: 217heidai/adblockfilters
+          ref: dist
+          path: inputs/base
+          sparse-checkout: adblockmihomo.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Fetch anti-AD
+        uses: actions/checkout@v7
+        with:
+          repository: privacy-protection-tools/anti-AD
+          path: inputs/anti
+          sparse-checkout: anti-ad-clash.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Merge domain suffixes
         shell: python
         run: |
@@ -64,7 +76,8 @@ jobs:
               parts = domain.split('.')
               return ['.'.join(parts[i:]) for i in range(len(parts))]
 
-          base, anti = read('base'), read('anti')
+          base = read('base/adblockmihomo.yaml')
+          anti = read('anti/anti-ad-clash.yaml')
           white = {line.split('#')[0].strip().lower().rstrip('.') for line in
                    Path('rules/white.txt').read_text(encoding='utf-8-sig').splitlines()} - {''}
           if not white:
