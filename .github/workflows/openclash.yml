@@ -1,0 +1,99 @@
+name: OpenClash merged rules
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/openclash.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '37 */8 * * *'
+
+permissions:
+  contents: write
+concurrency: openclash-publish
+
+jobs:
+  merge:
+    if: github.repository == '13112442872/adblockfilters'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Sync default branch without forcing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$BRANCH" != openclash
+          gh api -X POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch="$BRANCH"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Fetch public rule sets
+        run: |
+          mkdir inputs
+          curl -fsSL --retry 3 --max-time 90 https://raw.githubusercontent.com/217heidai/adblockfilters/dist/adblockmihomo.yaml -o inputs/base
+          curl -fsSL --retry 3 --max-time 90 https://anti-ad.net/clash.yaml -o inputs/anti
+      - name: Merge domain suffixes
+        shell: python
+        run: |
+          import re
+          from pathlib import Path
+
+          def read(name):
+              rows = Path('inputs', name).read_text(encoding='utf-8-sig').splitlines()
+              data = [s.strip() for s in rows if s.strip() and not s.lstrip().startswith('#')]
+              if not data or data[0] != 'payload:' or len(data) < 10001:
+                  raise ValueError(f'Invalid or short input: {name}')
+              counts = re.findall(r'(?m)^\s*#\s*(?:TOTAL_LINES=|Blocked domains: )([0-9]+)', '\n'.join(rows))
+              if counts and int(counts[0]) != len(data) - 1:
+                  raise ValueError(f'Incomplete download: {name}')
+              domains = set()
+              for row in data[1:]:
+                  match = re.fullmatch(r"- '\+\.([a-zA-Z0-9_.-]+)'", row)
+                  if not match:
+                      raise ValueError(f'Unexpected rule in {name}: {row!r}')
+                  domain = match[1].lower().rstrip('.')
+                  if '.' not in domain or '' in domain.split('.'):
+                      raise ValueError(domain)
+                  domains.add(domain)
+              if len(domains) < 10000:
+                  raise ValueError(name)
+              return domains
+
+          def suffixes(domain):
+              parts = domain.split('.')
+              return ['.'.join(parts[i:]) for i in range(len(parts))]
+
+          base, anti = read('base'), read('anti')
+          white = {line.split('#')[0].strip().lower().rstrip('.') for line in
+                   Path('rules/white.txt').read_text(encoding='utf-8-sig').splitlines()} - {''}
+          if not white:
+              raise ValueError('Empty whitelist')
+          protected = {s for w in white for s in suffixes(w)}
+          candidates = {d for d in base | anti if d not in protected and white.isdisjoint(suffixes(d))}
+          result = sorted(d for d in candidates if candidates.isdisjoint(suffixes(d)[1:]))
+          print('base, anti, overlap, whitelist exclusions, redundant children, final:',
+                len(base), len(anti), len(base & anti), len(base | anti) - len(candidates),
+                len(candidates) - len(result), len(result))
+          if len(result) < 10000:
+              raise ValueError('Abnormally small output')
+          with Path('merged.yaml').open('w', encoding='utf-8') as out:
+              out.write('# https://github.com/217heidai/adblockfilters\n')
+              out.write('# https://github.com/privacy-protection-tools/anti-AD\npayload:\n')
+              for d in result:
+                  out.write(f"  - '+.{d}'\n")
+      - name: Publish only changed rules
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --heads origin refs/heads/openclash | grep -q openclash; then
+            git fetch --depth=1 origin refs/heads/openclash
+            git switch --detach FETCH_HEAD
+          else
+            git switch --orphan openclash
+          fi
+          mv merged.yaml adblockmihomo.yaml
+          git add -- adblockmihomo.yaml
+          git diff --cached --quiet && exit 0
+          git commit -m 'Refresh merged OpenClash domains'
+          git push origin HEAD:refs/heads/openclash

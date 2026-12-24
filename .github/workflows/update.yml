@@ -11,6 +11,7 @@ env:
 
 jobs:
   Update_Filters:
+    if: github.repository != '13112442872/adblockfilters' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
 
     steps:
